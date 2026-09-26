@@ -35,3 +35,10 @@ def PreserveEnumValue : TargetBuiltin {
   let Attributes = [CustomTypeChecking];
   let Prototype = "long int(...)";
 }
+
+// Cast a value to a pointer to a typed arena object
+def ArenaTypeCast : TargetBuiltin {
+  let Spellings = ["__builtin_bpf_arena_type_cast"];
+  let Attributes = [CustomTypeChecking];
+  let Prototype = "void*(...)";
+}

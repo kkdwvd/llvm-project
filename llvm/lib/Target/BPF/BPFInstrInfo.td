@@ -497,6 +497,29 @@ def ADDR_SPACE_CAST
   let Inst{15-0} = src_as{15-0};
 }
 
+// dst = arena_type_cast(src, type_id): if the local BTF type ID in imm names
+// a struct with special fields, the value in src is masked to the start of
+// an object in the struct's typed arena; for any other type dst = src. The
+// pseudo carries the type ID global until BTFDebug lowers it to the encoded
+// form with the relocated ID.
+def ARENA_TYPE_CAST
+    : Pseudo<(outs GPR:$dst), (ins GPR:$src, i64imm:$type_id),
+             "$dst = arena_type_cast($src, $type_id)", []> {
+  let isCodeGenOnly = 1;
+}
+
+def ARENA_TYPE_CAST_IMM
+    : ALU_RR<BPF_ALU64, BPF_MOV, 64,
+             (outs GPR:$dst),
+             (ins GPR:$src, i64imm:$type_id),
+             "$dst = arena_type_cast($src, $type_id)",
+             []> {
+  bits<64> type_id;
+
+  let Inst{47-32} = 2;
+  let Inst{31-0} = type_id{31-0};
+}
+
 def SrcAddrSpace : SDNodeXForm<addrspacecast, [{
   return CurDAG->getTargetConstant(
     cast<AddrSpaceCastSDNode>(N)->getSrcAddressSpace(),

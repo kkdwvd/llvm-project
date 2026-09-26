@@ -13506,6 +13506,9 @@ def err_preserve_enum_value_invalid : Error<
   "__builtin_preserve_enum_value argument %0 invalid">;
 def err_preserve_enum_value_not_const: Error<
   "__builtin_preserve_enum_value argument %0 not a constant">;
+def err_arena_type_cast_invalid : Error<
+  "__builtin_bpf_arena_type_cast argument %0 "
+  "%select{is not a pointer or integer|has void type}1">;
 
 def err_bit_cast_non_trivially_copyable : Error<
   "'__builtin_bit_cast' %select{source|destination}0 type must be trivially copyable">;

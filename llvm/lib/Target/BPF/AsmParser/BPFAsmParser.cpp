@@ -275,6 +275,7 @@ public:
         .Case("cmpxchg_64", true)
         .Case("cmpxchg32_32", true)
         .Case("addr_space_cast", true)
+        .Case("arena_type_cast", true)
         .Case("load_acquire", true)
         .Default(false);
   }
