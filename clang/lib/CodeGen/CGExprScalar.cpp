@@ -723,7 +723,10 @@ public:
     if (isa<MemberPointerType>(E->getType())) // never sugared
       return CGF.CGM.getMemberPointerConstant(E);
 
-    return EmitLValue(E->getSubExpr()).getPointer(CGF);
+    // A member of a BPF typed arena object has its address in address space
+    // 0, whatever E's type says, see EmitBPFTypedArenaUseCast().
+    return CGF.performAddrSpaceCast(EmitLValue(E->getSubExpr()).getPointer(CGF),
+                                    ConvertType(E->getType()));
   }
   Value *VisitUnaryDeref(const UnaryOperator *E) {
     if (E->getType()->isVoidType())
@@ -2861,9 +2864,16 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
         Visit(E);
       return CGF.CGM.getNullPointer(cast<llvm::PointerType>(DestLTy), DestTy);
     }
+    // With the BPF typed-arena feature, the address of a member of a typed
+    // arena object is in address space 0 already. Take it from
+    // EmitPointerWithAlignment(), without the cast into E's address space
+    // that VisitUnaryAddrOf() and array decay add.
+    llvm::Value *Src = CGF.insertsBPFArenaTypeCasts()
+                           ? CGF.EmitPointerWithAlignment(E).emitRawPointer(CGF)
+                           : Visit(E);
     // Since target may map different address spaces in AST to the same address
     // space, an address space conversion may end up as a bitcast.
-    return CGF.performAddrSpaceCast(Visit(E), DestLTy);
+    return CGF.performAddrSpaceCast(Src, DestLTy);
   }
   case CK_AtomicToNonAtomic:
   case CK_NonAtomicToAtomic:
@@ -2913,8 +2923,11 @@ Value *ScalarExprEmitter::VisitCastExpr(CastExpr *CE) {
   }
 
   case CK_ArrayToPointerDecay:
-    return CGF.getAsNaturalPointerTo(CGF.EmitArrayToPointerDecay(E),
-                                     CE->getType()->getPointeeType());
+    // See VisitUnaryAddrOf() for the address space.
+    return CGF.performAddrSpaceCast(
+        CGF.getAsNaturalPointerTo(CGF.EmitArrayToPointerDecay(E),
+                                  CE->getType()->getPointeeType()),
+        ConvertType(DestTy));
   case CK_FunctionToPointerDecay:
     return EmitLValue(E).getPointer(CGF);
 

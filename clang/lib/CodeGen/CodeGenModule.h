@@ -714,6 +714,9 @@ private:
 
   llvm::DenseMap<GlobalDecl, uint16_t> PtrAuthDiscriminatorHashes;
 
+  /// BPF: the records isBPFTypedRecord() has answered for.
+  llvm::DenseMap<const RecordDecl *, bool> BPFTypedRecords;
+
   llvm::DenseMap<const CXXRecordDecl *, std::optional<PointerAuthQualifier>>
       VTablePtrAuthInfos;
   std::optional<PointerAuthQualifier>
@@ -895,6 +898,10 @@ public:
   }
 
   ASTContext &getContext() const { return Context; }
+
+  /// BPF: whether the record is a struct with a special field, directly or in
+  /// an embedded struct, so that its objects in arena live in a typed arena.
+  bool isBPFTypedRecord(const RecordDecl *RD);
   const LangOptions &getLangOpts() const { return LangOpts; }
   const IntrusiveRefCntPtr<llvm::vfs::FileSystem> &getFileSystem() const {
     return FS;

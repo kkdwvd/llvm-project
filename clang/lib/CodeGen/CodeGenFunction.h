@@ -5023,6 +5023,15 @@ public:
                                       llvm::Triple::ArchType Arch);
   llvm::Value *EmitBPFBuiltinExpr(unsigned BuiltinID, const CallExpr *E);
 
+  /// BPF arena_type_cast: emitted for __builtin_bpf_arena_type_cast, and
+  /// inserted where an __arena pointer to a typed record is used when the
+  /// typed-arena target feature is on.
+  bool insertsBPFArenaTypeCasts();
+  llvm::Value *EmitBPFArenaTypeCast(llvm::Value *Val, QualType Ty,
+                                    SourceLocation Loc,
+                                    bool ValIsSigned = false);
+  void EmitBPFTypedArenaUseCast(const Expr *E, Address &Addr);
+
   llvm::Value *BuildVector(ArrayRef<llvm::Value *> Ops);
   llvm::Value *EmitX86BuiltinExpr(unsigned BuiltinID, const CallExpr *E);
   llvm::Value *EmitPPCBuiltinCpu(unsigned BuiltinID, llvm::Type *ReturnType,

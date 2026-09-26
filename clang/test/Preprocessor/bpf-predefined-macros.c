@@ -6,6 +6,7 @@
 // RUN: %clang -E -target bpfel -mcpu=v4 -x c -o - %s | FileCheck -check-prefix=CHECK -check-prefix=CPU_V4 %s
 // RUN: %clang -E -target bpfel -mcpu=generic -x c -o - %s | FileCheck -check-prefix=CHECK -check-prefix=CPU_GENERIC %s
 // RUN: %clang -E -target bpfel -mcpu=probe -x c -o - %s | FileCheck -check-prefix=CHECK -check-prefix=CPU_PROBE %s
+// RUN: %clang -E -target bpfel -mcpu=v3 -Xclang -target-feature -Xclang +typed-arena -x c -o - %s | FileCheck -check-prefix=CHECK -check-prefix=TYPED_ARENA %s
 
 #ifdef __bpf__
 int b;
@@ -82,6 +83,9 @@ int y;
 #ifdef __BPF_FEATURE_ARENA_TYPE_CAST
 int z;
 #endif
+#ifdef __BPF_FEATURE_TYPED_ARENA
+int a;
+#endif
 
 // CHECK: int b;
 // CHECK: int c;
@@ -138,6 +142,13 @@ int z;
 // CPU_V2: int z;
 // CPU_V3: int z;
 // CPU_V4: int z;
+// TYPED_ARENA: int z;
+
+// CPU_V1-NOT: int a;
+// CPU_V2-NOT: int a;
+// CPU_V3-NOT: int a;
+// CPU_V4-NOT: int a;
+// TYPED_ARENA: int a;
 
 // CPU_GENERIC: int g;
 

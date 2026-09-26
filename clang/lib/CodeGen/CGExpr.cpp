@@ -47,6 +47,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsBPF.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/MDBuilder.h"
@@ -1436,6 +1437,129 @@ static CharUnits getArrayElementAlign(CharUnits arrayAlign, llvm::Value *idx,
 
   // Otherwise, use the worst-case alignment for any element.
   return arrayAlign.alignmentOfArrayElement(eltSize);
+}
+
+//===----------------------------------------------------------------------===//
+//                         BPF typed arena pointers
+//===----------------------------------------------------------------------===//
+
+// Whether the type carries one of the btf_type_tag attributes, at any level
+// of sugar above its canonical type.
+static bool hasBPFTypeTag(QualType Ty, llvm::ArrayRef<llvm::StringRef> Tags) {
+  const Type *T = Ty.getTypePtr();
+  for (;;) {
+    if (const auto *BTFTy = dyn_cast<BTFTagAttributedType>(T)) {
+      if (llvm::is_contained(Tags, BTFTy->getAttr()->getBTFTypeTag()))
+        return true;
+      T = BTFTy->getWrappedType().getTypePtr();
+      continue;
+    }
+    const Type *Desugared =
+        T->getLocallyUnqualifiedSingleStepDesugaredType().getTypePtr();
+    if (Desugared == T)
+      return false;
+    T = Desugared;
+  }
+}
+
+static const llvm::StringRef BPFKptrTags[] = {"kptr", "kptr_untrusted",
+                                              "percpu_kptr"};
+
+// The definition of the record a type denotes, or null.
+static const RecordDecl *getBPFRecordDefinition(QualType Ty) {
+  const auto *RT = Ty->getAs<RecordType>();
+  return RT ? RT->getDecl()->getDefinition() : nullptr;
+}
+
+// The kernel's special record types: a member of one makes a record special.
+static bool isBPFSpecialRecordName(llvm::StringRef Name) {
+  static const llvm::StringRef Names[] = {
+      "bpf_spin_lock", "bpf_res_spin_lock", "bpf_list_head", "bpf_list_node",
+      "bpf_rb_root",   "bpf_rb_node",       "bpf_refcount",  "bpf_timer",
+      "bpf_wq",        "bpf_task_work",     "bpf_rcu_head"};
+  return llvm::is_contained(Names, Name);
+}
+
+// Whether a field makes its struct typed: a kptr-tagged pointer, a member of
+// a special record type, or an embedded typed struct, also as an array
+// element. A plain pointer does not; the kernel loads it as a scalar.
+static bool isBPFTypedField(CodeGenModule &CGM, QualType Ty) {
+  if (const ArrayType *AT = CGM.getContext().getAsArrayType(Ty))
+    return isBPFTypedField(CGM, AT->getElementType());
+  if (Ty->isPointerType())
+    return hasBPFTypeTag(Ty->getPointeeType(), BPFKptrTags);
+  if (const RecordDecl *RD = getBPFRecordDefinition(Ty))
+    return isBPFSpecialRecordName(RD->getName()) || CGM.isBPFTypedRecord(RD);
+  return false;
+}
+
+bool CodeGenModule::isBPFTypedRecord(const RecordDecl *RD) {
+  RD = RD ? RD->getDefinition() : nullptr;
+  // The kernel decides the same way: a struct is typed when it has a special
+  // field, or embeds a struct that has one. It finds none in a union.
+  if (!RD || RD->isUnion())
+    return false;
+  auto Known = BPFTypedRecords.find(RD);
+  if (Known != BPFTypedRecords.end())
+    return Known->second;
+  bool Typed = llvm::any_of(RD->fields(), [&](const FieldDecl *FD) {
+    return isBPFTypedField(*this, FD->getType());
+  });
+  BPFTypedRecords[RD] = Typed;
+  return Typed;
+}
+
+bool CodeGenFunction::insertsBPFArenaTypeCasts() {
+  // Without debug information there is no record to name the cast with.
+  return getTarget().getTriple().isBPF() &&
+         getTarget().hasFeature("typed-arena") && getDebugInfo();
+}
+
+// Cast a value to a pointer to Ty, to a typed arena object if Ty is a struct
+// with special fields. The value goes through the intrinsic as a 64-bit
+// integer, and the debug type of Ty rides along so that BPFPreserveDIType
+// can turn it into the local BTF type ID the instruction carries.
+llvm::Value *CodeGenFunction::EmitBPFArenaTypeCast(llvm::Value *Val,
+                                                   QualType Ty,
+                                                   SourceLocation Loc,
+                                                   bool ValIsSigned) {
+  if (Val->getType()->isPointerTy())
+    Val = Builder.CreatePtrToInt(Val, Int64Ty);
+  else
+    Val = Builder.CreateIntCast(Val, Int64Ty, ValIsSigned);
+
+  llvm::DIType *DbgInfo = getDebugInfo()->getOrCreateStandaloneType(Ty, Loc);
+  llvm::Value *TypeIdPlaceholder = llvm::ConstantPointerNull::get(
+      llvm::PointerType::getUnqual(getLLVMContext()));
+  llvm::Function *Fn = llvm::Intrinsic::getOrInsertDeclaration(
+      &CGM.getModule(), llvm::Intrinsic::bpf_arena_type_cast, {});
+  llvm::CallInst *Call = Builder.CreateCall(Fn, {Val, TypeIdPlaceholder});
+  Call->setMetadata(llvm::LLVMContext::MD_preserve_access_index, DbgInfo);
+  return Call;
+}
+
+// With the typed-arena feature, an __arena pointer (address space 1) to a
+// typed record points to an object in the record's typed arena. E is such a
+// pointer used as the base of a member access, a subscript or a dereference:
+// cast it there and nowhere else. A cast where the pointer is defined,
+// converted or compared would come before the program's test against NULL,
+// and the kernel turns NULL into the first object.
+//
+// The cast returns a pointer in address space 0. The access, and the address
+// of a member taken from it, stay in address space 0, so BPFCheckAndAdjustIR
+// does not lower them as raw arena accesses. That is also how a base derived
+// from a cast, such as (&p->embedded)->x, is told apart: its address is in
+// address space 0 although its type is an __arena pointer.
+void CodeGenFunction::EmitBPFTypedArenaUseCast(const Expr *E, Address &Addr) {
+  if (!insertsBPFArenaTypeCasts() || Addr.getAddressSpace() != 1)
+    return;
+  const RecordDecl *RD = getBPFRecordDefinition(E->getType()->getPointeeType());
+  if (!RD || !CGM.isBPFTypedRecord(RD))
+    return;
+  llvm::Value *Cast =
+      EmitBPFArenaTypeCast(Addr.emitRawPointer(*this),
+                           getContext().getCanonicalTagType(RD), E->getExprLoc());
+  Addr = Addr.withPointer(Cast, Addr.isKnownNonNull());
 }
 
 /// Emit pointer + index arithmetic.
@@ -3940,6 +4064,7 @@ LValue CodeGenFunction::EmitUnaryOpLValue(const UnaryOperator *E) {
     TBAAAccessInfo TBAAInfo;
     Address Addr = EmitPointerWithAlignment(E->getSubExpr(), &BaseInfo,
                                             &TBAAInfo);
+    EmitBPFTypedArenaUseCast(E->getSubExpr(), Addr);
     LValue LV = MakeAddrLValue(Addr, T, BaseInfo, TBAAInfo);
     LV.getQuals().setAddressSpace(ExprTy.getAddressSpace());
 
@@ -5354,6 +5479,7 @@ LValue CodeGenFunction::EmitArraySubscriptExpr(const ArraySubscriptExpr *E,
     // The base must be a pointer; emit it with an estimate of its alignment.
     Address BaseAddr =
         EmitPointerWithAlignment(E->getBase(), &EltBaseInfo, &EltTBAAInfo);
+    EmitBPFTypedArenaUseCast(E->getBase(), BaseAddr);
     auto *Idx = EmitIdxAfterBase(/*Promote*/true);
     QualType ptrType = E->getBase()->getType();
     Addr = emitArraySubscriptGEP(*this, BaseAddr, Idx, E->getType(),
@@ -5768,6 +5894,7 @@ LValue CodeGenFunction::EmitMemberExpr(const MemberExpr *E) {
     LValueBaseInfo BaseInfo;
     TBAAAccessInfo TBAAInfo;
     Address Addr = EmitPointerWithAlignment(BaseExpr, &BaseInfo, &TBAAInfo);
+    EmitBPFTypedArenaUseCast(BaseExpr, Addr);
     QualType PtrTy = BaseExpr->getType()->getPointeeType();
     SanitizerSet SkippedChecks;
     bool IsBaseCXXThis = IsWrappedCXXThis(BaseExpr);
